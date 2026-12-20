@@ -83,6 +83,7 @@ async function setup(
     preferences = { value: null },
     devices = [],
     presetFiles = { path: null, catalogs: {} },
+    platform = null,
   } = {},
 ) {
   const dom = new JSDOM(html, {
@@ -234,6 +235,7 @@ async function setup(
               return structuredClone(recording);
             }
             if (command === "devices") return structuredClone(devices);
+            if (command === "platform") return platform;
             return null;
           },
         },
@@ -1795,4 +1797,58 @@ test("route dialog errors are announced inside the modal", async (t) => {
   assert.equal(ui.$("route-dialog").contains(ui.$("route-announcer")), true);
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.match(ui.$("route-announcer").textContent, /1つ以上選択/);
+});
+
+test("desktop keeps every input and hides the Android driver launcher", async (t) => {
+  const ui = await setup(t, { platform: "linux" });
+  assert.deepEqual(
+    [...ui.$("input-kind").options].map((o) => o.value),
+    ["rtl_tcp", "sdr", "wave"],
+  );
+  assert.equal(ui.$("driver-group").hidden, true);
+  assert.equal(ui.$("record-browse").hidden, false);
+});
+
+test("android keeps only loopback RTL-TCP and launches the rtl_tcp driver", async (t) => {
+  const preferences = {
+    value: {
+      version: 1,
+      preset_file: "/sdcard/presets.json",
+      input: {
+        kind: "sdr",
+        profile: "east",
+        center: "352.603125",
+        rate: "240000",
+        gain: "",
+        host: "",
+        port: "",
+        ppm: "",
+        args: "",
+        rx_channel: "",
+        antenna: "",
+        path: "",
+      },
+      output: { enabled: false, directory: null, audio: true, raw_frames: false, data_messages: false },
+    },
+  };
+  const ui = await setup(t, { platform: "android", preferences, configureConnection: false });
+  assert.deepEqual([...ui.$("input-kind").options].map((o) => o.value), ["rtl_tcp"]);
+  assert.equal(ui.$("input-kind").value, "rtl_tcp");
+  assert.equal(ui.$("host").value, "127.0.0.1");
+  assert.equal(ui.$("port").value, "1234");
+  assert.equal(ui.$("driver-group").hidden, false);
+  assert.equal(ui.$("preset-settings").hidden, true);
+  assert.equal(ui.$("record-browse").hidden, true);
+  assert.equal(
+    ui.calls.some((c) => c.command === "preset_catalog" && c.args?.path),
+    false,
+  );
+  ui.input("ppm", "-2");
+  await ui.click("driver-start");
+  const open = ui.calls.find((c) => c.command === "plugin:opener|open_url");
+  assert.equal(
+    open.args.url,
+    "iqsrc://-a 127.0.0.1 -p 1234 -f 352603125 -s 240000 -P -2",
+  );
+  assert.equal(ui.$("error").hidden, true);
 });

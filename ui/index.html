@@ -339,6 +339,13 @@
                     inputmode="numeric"
                 /></label>
               </div>
+              <div id="driver-group" class="span-all driver-fields" hidden>
+                <button id="driver-start" type="button">SDR Driver を起動</button>
+                <p class="field-hint">
+                  RTL-SDR を USB で接続し、SDR Driver（marto.rtl_tcp_andro）をこの端末に入れておきます。このボタンでドライバーが
+                  127.0.0.1 の rtl_tcp サーバーを起動します。USB の使用を許可してから「受信を開始」を押してください。
+                </p>
+              </div>
               <div id="device-group" class="span-all" hidden>
                 <label for="device"
                   >デバイス<select id="device">

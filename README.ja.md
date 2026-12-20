@@ -34,6 +34,7 @@ GitHub Actions で Linux x86_64、Windows x64、macOS（Apple Silicon / Intel）
 Windows 版には SoapySDR の DLL が同梱され、Linux 版はシステムの SoapySDR 0.8、macOS 版は Homebrew の SoapySDR（0.9）を使います。
 ビルド、実行時の依存関係、CI、公開の手順は[リリースガイド](docs/RELEASE.ja.md)を参照してください。
 ローカルでのビルドと起動は Linux でのみ確認しています。インストーラー、配布者の署名、公証はありません。
+Android スマートフォン（USB 接続の RTL-SDR と rtl_tcp ドライバーアプリを使用）向けのビルドと使い方は [Android で使う](docs/ANDROID.ja.md) を参照してください。
 
 ## 同時受信
 

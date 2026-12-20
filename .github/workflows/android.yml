@@ -1,0 +1,88 @@
+name: Android
+
+# Builds an arm64 APK. Manual runs only upload an Actions artifact.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURI_CLI: "@tauri-apps/cli@^2"
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-aarch64
+      # The runner image ships the Android SDK and NDK; Tauri reads NDK_HOME.
+      - name: Locate Android NDK
+        run: |
+          test -d "$ANDROID_NDK_LATEST_HOME"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # src-tauri/gen is ignored by git; generate the Gradle project each run.
+      - name: Generate Android project
+        run: npx --yes "$TAURI_CLI" android init --ci
+      - name: Build release APK (arm64)
+        run: npx --yes "$TAURI_CLI" android build --ci --apk --target aarch64 --config '{"bundle":{"active":true}}'
+      # Uses a persistent key when the ANDROID_KEYSTORE_* secrets exist, so
+      # later APKs install as updates. Otherwise a throwaway key is generated
+      # and each new APK must replace the old one by uninstalling it first.
+      - name: Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -n 1)
+          test -n "$unsigned"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          keystore="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; signing with a one-time key."
+            KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+            KEY_ALIAS=jr-receiver
+            keytool -genkeypair -keystore "$keystore" -storepass "$KEYSTORE_PASSWORD" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=JR Conventional-line Radio Receiver"
+          fi
+          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          mkdir -p dist
+          "$tools/zipalign" -f -p 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --out "dist/jr-receiver-v$version-android-arm64.apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify "dist/jr-receiver-v$version-android-arm64.apk"
+          rm -f "$keystore"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jr-receiver-android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

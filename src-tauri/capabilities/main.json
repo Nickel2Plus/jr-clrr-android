@@ -1,11 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Local receiver window, IQ WAV picker and recording directory picker",
+  "description": "Local receiver window, IQ WAV picker, recording directory picker and the Android rtl_tcp driver launcher",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-destroy",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "iqsrc://*" }]
+    }
   ]
 }

@@ -961,6 +961,9 @@ body:has(.drawer[open]) {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 16px;
 }
+.driver-fields .field-hint {
+  margin-block-start: 8px;
+}
 .output-options {
   display: grid;
   gap: 0;

@@ -9,6 +9,10 @@ let sessionReplay = false;
 const $ = (id) => document.getElementById(id);
 const native = !!window.__TAURI__;
 const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+// Android has no SoapySDR: an rtl_tcp driver app on the same phone owns the USB
+// dongle and serves IQ on the loopback address.
+const ANDROID_DRIVER = { host: "127.0.0.1", port: "1234" };
+let android = false;
 let channels = [],
   enabled = new Set(),
   selected = "",
@@ -271,7 +275,8 @@ async function restorePreferences(initial = false) {
     $("output-raw").checked = saved.output.raw_frames;
     $("output-data").checked = saved.output.data_messages;
   }
-  presetFile = saved?.preset_file ?? null;
+  if (android) applyAndroidInput();
+  presetFile = android ? null : (saved?.preset_file ?? null);
   const preferred = saved?.input.profile ?? activePresetId;
   try {
     if (presetFile)
@@ -335,6 +340,45 @@ $("preferences-retry").addEventListener("click", async () => {
       setControls();
     }
   } else await flushPreferences();
+});
+// File and folder pickers return content:// URIs on Android, which the
+// receiver cannot open as paths, so only RTL-TCP and the default folder remain.
+function configureAndroid() {
+  for (const option of [...$("input-kind").options])
+    if (option.value !== "rtl_tcp") option.remove();
+  $("preset-settings").hidden = true;
+  $("record-browse").hidden = true;
+  $("driver-group").hidden = false;
+  applyAndroidInput();
+}
+function applyAndroidInput() {
+  $("input-kind").value = "rtl_tcp";
+  if (!$("host").value.trim()) $("host").value = ANDROID_DRIVER.host;
+  if (!$("port").value.trim()) $("port").value = ANDROID_DRIVER.port;
+}
+$("driver-start").addEventListener("click", async () => {
+  const port = Number.parseInt($("port").value, 10) || Number(ANDROID_DRIVER.port);
+  const center = Math.round(Number($("center").value) * 1e6);
+  const rate = Math.round(Number($("rate").value));
+  const ppm = Number.parseInt($("ppm").value, 10);
+  // rtl_tcp arguments; the receiver sends the same tuning again on connect.
+  const args = [`-a ${ANDROID_DRIVER.host}`, `-p ${port}`];
+  if (center > 0) args.push(`-f ${center}`);
+  if (rate > 0) args.push(`-s ${rate}`);
+  if (Number.isInteger(ppm)) args.push(`-P ${ppm}`);
+  $("host").value = ANDROID_DRIVER.host;
+  $("port").value = String(port);
+  updateSource();
+  void persistPreferences();
+  try {
+    await invoke("plugin:opener|open_url", { url: `iqsrc://${args.join(" ")}` });
+    announce("SDR Driver を起動しました。USB の使用を許可してから「受信を開始」を押してください。");
+  } catch (error) {
+    fail(
+      error,
+      "SDR Driver（marto.rtl_tcp_andro）がインストールされているか確認してください。",
+    );
+  }
 });
 function setControls() {
   $("route-open").disabled = busy || !presetCatalog.length;
@@ -1437,6 +1481,8 @@ try {
           return r.json();
         }),
       );
+  if (native) android = (await invoke("platform")) === "android";
+  if (android) configureAndroid();
   await restorePreferences(true);
   busy = false;
   setControls();

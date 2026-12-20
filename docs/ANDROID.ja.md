@@ -1,0 +1,58 @@
+# Android で使う
+
+Android 版は、デスクトップ版と同じ Rust の受信処理と画面を Tauri 2 で Android アプリにしたものです。
+Android では SoapySDR を使えないため、**同じ端末で動く rtl_tcp ドライバーアプリ**が USB の RTL-SDR を開き、
+`127.0.0.1` の RTL-TCP サーバーとして IQ を渡します。このアプリはその RTL-TCP に接続して受信します。
+
+## 必要なもの
+
+- Android 8.0 以降の arm64 端末（USB ホスト / OTG 対応）
+- RTL-SDR ドングルと OTG ケーブルまたはアダプター
+- **SDR Driver**（Martin Marinov 作、パッケージ名 `marto.rtl_tcp_andro`）。Google Play または F-Droid から入手します。
+  RTL-SDR Blog V4 に対応しています。
+
+## APK のビルド
+
+GitHub Actions の「Android」ワークフローを手動実行すると、arm64 の APK を Actions の成果物として作ります。
+
+1. このリポジトリを GitHub で fork し、Actions を有効にします。
+2. Actions →「Android」→「Run workflow」を実行します。
+3. 完了したら成果物 `jr-receiver-android-arm64` をダウンロードし、中の APK を端末に入れます（提供元不明のアプリのインストールを許可）。
+
+APK は署名済みです。リポジトリの Secrets に `ANDROID_KEYSTORE_BASE64`（keystore を base64 にしたもの）、
+`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` を登録すると、毎回同じ鍵で署名するので上書き更新できます。
+登録しない場合は実行ごとに使い捨ての鍵で署名するため、新しい APK を入れる前に古いものをアンインストールしてください（設定も消えます）。
+
+keystore の作成例：
+
+```sh
+keytool -genkeypair -keystore release.jks -alias jr-receiver -keyalg RSA -keysize 4096 -validity 10000
+base64 -w0 release.jks   # 出力を ANDROID_KEYSTORE_BASE64 に登録
+```
+
+ローカルでビルドする場合は、Android SDK・NDK・JDK 17 を入れ、`NDK_HOME` を設定してから
+`rustup target add aarch64-linux-android` の後、次を実行します。
+
+```sh
+npx @tauri-apps/cli@^2 android init
+npx @tauri-apps/cli@^2 android build --apk --target aarch64 --config '{"bundle":{"active":true}}'
+```
+
+## 使い方
+
+1. RTL-SDR を端末に接続します。
+2. アプリの設定ボタンを開きます。入力方式は RTL-TCP だけで、接続先は `127.0.0.1`・`1234` が入っています。
+3. 「SDR Driver を起動」を押します。SDR Driver が起動し、USB の使用許可を求めるので許可します。
+   ドライバーには、そのときの中心周波数・サンプルレート・周波数補正を渡します。
+4. このアプリに戻り、「受信を開始」を押します。以降の操作はデスクトップ版と同じです。
+
+SDR Driver を先に自分で起動している場合や、別の端末・PC の rtl_tcp に接続する場合は、IP アドレスとポートを書き換えて使えます。
+
+## Android 版の制限
+
+- 入力は RTL-TCP のみです。SoapySDR デバイスと IQ WAV ファイルの入力は使えません。
+- 外部プリセットファイルの読み込みと、保存先フォルダーの選択はできません（Android のファイル選択はパスではなく `content://` を返すため）。
+  録音・データは既定の保存先 `Android/data/io.jrradio.receiver/files/Music/JR Conventional-line Radio Receiver/Recordings` に保存します。
+  PC と USB 接続すると取り出せます。
+- 画面を消したりアプリを裏に回したりすると、画面の更新と音声の再生が止まることがあります。受信中は画面を点けたままにしてください。
+- 22 波の同時復調は端末の CPU に負荷がかかります。「処理欠落」が増える場合は、受信する波を減らしてください。
