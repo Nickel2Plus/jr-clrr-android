@@ -36,6 +36,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-aarch64
+      # Caches Gradle and Maven downloads; Maven Central rate-limits busy runners.
+      - uses: gradle/actions/setup-gradle@v4
       # The runner image ships the Android SDK and NDK; Tauri reads NDK_HOME.
       - name: Locate Android NDK
         run: |
@@ -50,8 +52,19 @@ jobs:
       # src-tauri/gen is ignored by git; generate the Gradle project each run.
       - name: Generate Android project
         run: npm run tauri -- android init --ci
+      # Retry only for transient download errors such as HTTP 429.
       - name: Build release APK (arm64)
-        run: npm run tauri -- android build --ci --apk --target aarch64 --config '{"bundle":{"active":true}}'
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --ci --apk --target aarch64 --config '{"bundle":{"active":true}}' 2>&1 | tee build.log; then
+              exit 0
+            fi
+            grep -qE "status code (429|5[0-9][0-9])|Could not GET|Read timed out" build.log || exit 1
+            echo "::warning::Transient download error (attempt $attempt); retrying in $((attempt * 60)) s."
+            sleep $((attempt * 60))
+          done
+          exit 1
       # Uses a persistent key when the ANDROID_KEYSTORE_* secrets exist, so
       # later APKs install as updates. Otherwise a throwaway key is generated
       # and each new APK must replace the old one by uninstalling it first.
