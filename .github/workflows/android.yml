@@ -51,7 +51,11 @@ jobs:
           npm install --no-save "@tauri-apps/cli@^2"
       # src-tauri/gen is ignored by git; generate the Gradle project each run.
       - name: Generate Android project
-        run: npm run tauri -- android init --ci
+        run: |
+          npm run tauri -- android init --ci
+          # Keep the UI clear of the status and navigation bars.
+          cp src-tauri/android/MainActivity.kt \
+            src-tauri/gen/android/app/src/main/java/io/jrradio/receiver/MainActivity.kt
       # Retry only for transient download errors such as HTTP 429.
       - name: Build release APK (arm64)
         run: |

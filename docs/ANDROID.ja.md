@@ -37,6 +37,7 @@ base64 -w0 release.jks   # 出力を ANDROID_KEYSTORE_BASE64 に登録
 npm ci
 npm install --no-save "@tauri-apps/cli@^2"   # ビルド中に Gradle が npm run tauri を呼び出すため
 npm run tauri -- android init
+cp src-tauri/android/MainActivity.kt src-tauri/gen/android/app/src/main/java/io/jrradio/receiver/MainActivity.kt
 npm run tauri -- android build --apk --target aarch64 --config '{"bundle":{"active":true}}'
 ```
 
@@ -56,5 +57,5 @@ SDR Driver を先に自分で起動している場合や、別の端末・PC の
 - 外部プリセットファイルの読み込みと、保存先フォルダーの選択はできません（Android のファイル選択はパスではなく `content://` を返すため）。
   録音・データは既定の保存先 `Android/data/io.jrradio.receiver/files/Music/JR Conventional-line Radio Receiver/Recordings` に保存します。
   PC と USB 接続すると取り出せます。
-- 画面を消したりアプリを裏に回したりすると、画面の更新と音声の再生が止まることがあります。受信中は画面を点けたままにしてください。
+- アプリを表示している間は画面を消灯しません。アプリを裏に回すと、画面の更新と音声の再生が止まることがあります。
 - 22 波の同時復調は端末の CPU に負荷がかかります。「処理欠落」が増える場合は、受信する波を減らしてください。
