@@ -13,7 +13,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  TAURI_CLI: "@tauri-apps/cli@^2"
 
 jobs:
   apk:
@@ -42,11 +41,17 @@ jobs:
         run: |
           test -d "$ANDROID_NDK_LATEST_HOME"
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # Gradle calls back into the CLI through `npm run tauri`, so the CLI must
+      # be installed locally. It is a CI-only tool and is not saved to the lockfile.
+      - name: Install Tauri CLI
+        run: |
+          npm ci
+          npm install --no-save "@tauri-apps/cli@^2"
       # src-tauri/gen is ignored by git; generate the Gradle project each run.
       - name: Generate Android project
-        run: npx --yes "$TAURI_CLI" android init --ci
+        run: npm run tauri -- android init --ci
       - name: Build release APK (arm64)
-        run: npx --yes "$TAURI_CLI" android build --ci --apk --target aarch64 --config '{"bundle":{"active":true}}'
+        run: npm run tauri -- android build --ci --apk --target aarch64 --config '{"bundle":{"active":true}}'
       # Uses a persistent key when the ANDROID_KEYSTORE_* secrets exist, so
       # later APKs install as updates. Otherwise a throwaway key is generated
       # and each new APK must replace the old one by uninstalling it first.

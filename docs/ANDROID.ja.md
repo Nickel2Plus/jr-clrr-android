@@ -34,8 +34,10 @@ base64 -w0 release.jks   # 出力を ANDROID_KEYSTORE_BASE64 に登録
 `rustup target add aarch64-linux-android` の後、次を実行します。
 
 ```sh
-npx @tauri-apps/cli@^2 android init
-npx @tauri-apps/cli@^2 android build --apk --target aarch64 --config '{"bundle":{"active":true}}'
+npm ci
+npm install --no-save "@tauri-apps/cli@^2"   # ビルド中に Gradle が npm run tauri を呼び出すため
+npm run tauri -- android init
+npm run tauri -- android build --apk --target aarch64 --config '{"bundle":{"active":true}}'
 ```
 
 ## 使い方
