@@ -3,7 +3,6 @@ package io.jrradio.receiver
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
-import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -21,8 +20,6 @@ class MainActivity : TauriActivity() {
       SystemBarStyle.dark(Color.TRANSPARENT),
     )
     super.onCreate(savedInstanceState)
-    // The WebView stops drawing and playing audio while the screen is off.
-    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     val content = findViewById<View>(android.R.id.content)
     content.setBackgroundColor(Color.parseColor("#121916"))
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->

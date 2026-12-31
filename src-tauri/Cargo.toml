@@ -21,11 +21,16 @@ serde_json.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-receiver-service = { path = "../plugins/receiver-service" }
 
 # SoapySDR is desktop-only. Android receives through RTL-TCP, served on the
 # phone by an rtl_tcp driver app that owns the USB dongle.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 receiver-core = { path = "../crates/receiver-core", features = ["soapy"] }
+
+# AAudio output for background playback.
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["audio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

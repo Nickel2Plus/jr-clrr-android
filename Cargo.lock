@@ -1961,6 +1961,7 @@ dependencies = [
 name = "jr-receiver-desktop"
 version = "1.8.0"
 dependencies = [
+ "ndk",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -1971,6 +1972,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tauri-plugin-receiver-service",
 ]
 
 [[package]]
@@ -3849,6 +3851,15 @@ dependencies = [
  "url",
  "windows",
  "zbus",
+]
+
+[[package]]
+name = "tauri-plugin-receiver-service"
+version = "1.8.0"
+dependencies = [
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

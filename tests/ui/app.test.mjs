@@ -84,6 +84,7 @@ async function setup(
     devices = [],
     presetFiles = { path: null, catalogs: {} },
     platform = null,
+    nativeAudio = false,
   } = {},
 ) {
   const dom = new JSDOM(html, {
@@ -236,6 +237,7 @@ async function setup(
             }
             if (command === "devices") return structuredClone(devices);
             if (command === "platform") return platform;
+            if (command === "native_audio") return nativeAudio;
             return null;
           },
         },
@@ -1851,4 +1853,24 @@ test("android keeps only loopback RTL-TCP and launches the rtl_tcp driver", asyn
     "iqsrc://-a 127.0.0.1 -p 1234 -f 352603125 -s 240000 -P -2",
   );
   assert.equal(ui.$("error").hidden, true);
+});
+
+test("native audio: the WebView never plays and sends listening and volume to Rust", async (t) => {
+  const ui = await setup(t, { platform: "android", nativeAudio: true });
+  ui.$("listen").checked = true;
+  ui.$("listen").dispatchEvent(new ui.w.Event("change", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  ui.input("volume", "40");
+  await new Promise((r) => setTimeout(r, 0));
+  const sets = ui.calls.filter((c) => c.command === "set_audio").map((c) => ({ ...c.args }));
+  assert.deepEqual(sets.at(-2), { listen: true, volume: 70 });
+  assert.deepEqual(sets.at(-1), { listen: true, volume: 40 });
+  ui.$("listen").checked = false;
+  ui.$("listen").dispatchEvent(new ui.w.Event("change", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(
+    { ...ui.calls.filter((c) => c.command === "set_audio").at(-1).args },
+    { listen: false, volume: 40 },
+  );
+  assert.equal(ui.audioSources.length, 0);
 });

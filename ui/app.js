@@ -13,6 +13,10 @@ const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 // dongle and serves IQ on the loopback address.
 const ANDROID_DRIVER = { host: "127.0.0.1", port: "1234" };
 let android = false;
+// Android plays audio in Rust (see src-tauri/src/native_audio.rs) so that it
+// continues in the background; the WebView then only shows the state.
+let nativeAudio = false;
+let nativePlaying = false;
 let channels = [],
   enabled = new Set(),
   selected = "",
@@ -396,7 +400,7 @@ function setControls() {
   $("bar-enabled").textContent = enabled.size;
   $("audio-state").textContent = !$("listen").checked
     ? "消音中"
-    : audioPlayer?.active
+    : (nativeAudio ? nativePlaying : audioPlayer?.active)
       ? "音声再生中"
       : "音声待機";
   for (const [id, r] of rows) {
@@ -574,7 +578,14 @@ $("record-stop").addEventListener("click", async () => {
 function resetAudio() {
   audioPlayer?.reset();
 }
+function setNativeAudio() {
+  return invoke("set_audio", {
+    listen: $("listen").checked,
+    volume: Number($("volume").value),
+  });
+}
 async function prepareAudio() {
+  if (nativeAudio) return setNativeAudio();
   if (!$("listen").checked) return;
   if (!context) {
     context = new AudioContext();
@@ -586,6 +597,7 @@ async function prepareAudio() {
   await context.resume();
 }
 function play(frames) {
+  if (nativeAudio) return;
   if (!context || context.state !== "running" || !$("listen").checked) return;
   audioPlayer.enqueue(frames, selected);
 }
@@ -1358,6 +1370,7 @@ $("pause-messages").addEventListener("click", () => {
 $("volume").addEventListener("input", () => {
   $("volume-value").value = `${$("volume").value}%`;
   if (gain) gain.gain.value = Number($("volume").value) / 100;
+  if (nativeAudio) setNativeAudio().catch(fail);
 });
 async function poll() {
   const started = performance.now();
@@ -1388,6 +1401,7 @@ async function poll() {
         }
         // Feed the audio clock before rendering message history and channel
         // details. A stale selection response must not clear newer playback.
+        nativePlaying = Boolean(result.playing);
         if (selectionCurrent) {
           if (s.state === "receiving" || s.state === "completed")
             play(result.audio);
@@ -1482,6 +1496,7 @@ try {
         }),
       );
   if (native) android = (await invoke("platform")) === "android";
+  if (native) nativeAudio = (await invoke("native_audio")) === true;
   if (android) configureAndroid();
   await restorePreferences(true);
   busy = false;

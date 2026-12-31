@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-receiver-service"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Android foreground service that keeps reception alive with the screen off"
+# Lets tauri-build find the Android library module below.
+links = "tauri-plugin-receiver-service"
+
+[dependencies]
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
