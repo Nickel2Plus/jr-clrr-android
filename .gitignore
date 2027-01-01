@@ -10,3 +10,6 @@
 # Signing keys
 *.jks
 *.keystore
+
+# Radio recordings must not be published
+*.cu8

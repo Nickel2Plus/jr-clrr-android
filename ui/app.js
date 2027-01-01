@@ -17,6 +17,12 @@ let android = false;
 // continues in the background; the WebView then only shows the state.
 let nativeAudio = false;
 let nativePlaying = false;
+// Analog reception (TC alarm, C type, yard): Android only, one session at a
+// time with the digital receiver.
+let analogRunning = false;
+let analogTimer = null;
+let analogHold = null;
+let analogWaves = [];
 let channels = [],
   enabled = new Set(),
   selected = "",
@@ -384,7 +390,127 @@ $("driver-start").addEventListener("click", async () => {
     );
   }
 });
+function analogStatus(o) {
+  const s = o.status;
+  if (o.state === "connecting") return ["", "受信機に接続中…"];
+  if (o.state === "failed") return ["", "停止中（エラー）"];
+  if (o.state === "stopped") return ["", "停止中"];
+  if (s.mode === "tc") {
+    if (s.active.includes(0)) return ["approach", "接近放送"];
+    if (s.lost) return ["", "信号なし"];
+    if (s.ago !== null) return ["beep", `動作確認音（${s.ago}秒前）`];
+    return ["", "受信待機"];
+  }
+  const name = (i) => o.waves[i][0];
+  if (s.selected !== null) {
+    const others = s.active.filter((i) => i !== s.selected).map(name);
+    return ["", `通話中：${name(s.selected)}${others.length ? `（ほかに ${others.join("・")}）` : ""}`];
+  }
+  if (s.hold !== null) return ["", `${name(s.hold)} に固定（通話なし）`];
+  return ["", s.active.length ? `通話中：${s.active.map(name).join("・")}` : "通話なし"];
+}
+function renderAnalog(o) {
+  const [kind, text] = analogStatus(o);
+  $("analog-status").textContent = text;
+  $("analog-status").dataset.kind = kind;
+  const list = $("analog-waves");
+  const waves = o.status.mode === "tc" ? [] : o.waves;
+  if (analogWaves.length !== waves.length || waves.some((w, i) => analogWaves[i]?.[1] !== w[1])) {
+    analogWaves = waves;
+    list.replaceChildren(
+      ...waves.map(([name, hz], i) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.index = String(i);
+        button.addEventListener("click", () => {
+          analogHold = analogHold === i ? null : i;
+          invoke("analog_hold", { channel: analogHold }).catch(fail);
+          renderAnalog(o);
+        });
+        const label = document.createElement("span");
+        label.textContent = `${name} ${(hz / 1e6).toFixed(5)}`;
+        const level = document.createElement("span");
+        level.className = "level";
+        button.append(label, level);
+        item.append(button);
+        return item;
+      }),
+    );
+  }
+  for (const button of list.querySelectorAll("button")) {
+    const i = Number(button.dataset.index);
+    const active = o.status.active.includes(i);
+    button.dataset.active = String(active);
+    button.setAttribute("aria-pressed", String(analogHold === i));
+    const db = o.status.levels[i] ?? 0;
+    button.querySelector(".level").textContent =
+      `${i === o.status.selected ? "再生中 · " : active ? "通話中 · " : ""}${db.toFixed(0)} dB`;
+  }
+}
+async function pollAnalog() {
+  analogTimer = null;
+  try {
+    const o = await invoke("analog_snapshot");
+    if (o) {
+      renderAnalog(o);
+      if (o.state === "failed" && o.error) fail(o.error);
+      if (!o.running && analogRunning) {
+        analogRunning = false;
+        setControls();
+        return;
+      }
+    }
+  } catch (e) {
+    fail(e);
+  }
+  if (analogRunning) analogTimer = setTimeout(pollAnalog, 250);
+}
+$("analog-start").addEventListener("click", async () => {
+  const gain = $("gain").value.trim();
+  const config = {
+    mode: $("analog-mode").value,
+    host: $("host").value.trim(),
+    port: Number($("port").value),
+    ppm: Number.parseInt($("ppm").value, 10) || 0,
+    gain_db: gain === "" ? null : Number(gain),
+  };
+  busy = true;
+  setControls();
+  try {
+    $("error").hidden = true;
+    await prepareAudio().catch((e) => fail(e, "復調は継続します。"));
+    await invoke("analog_start", { config });
+    analogRunning = true;
+    analogHold = null;
+    analogWaves = [];
+    if (!analogTimer) analogTimer = setTimeout(pollAnalog, 250);
+  } catch (e) {
+    fail(e);
+  } finally {
+    busy = false;
+    setControls();
+  }
+});
+$("analog-stop").addEventListener("click", async () => {
+  busy = true;
+  setControls();
+  try {
+    await invoke("analog_stop");
+    analogRunning = false;
+    $("analog-status").textContent = "停止中";
+    $("analog-status").dataset.kind = "";
+  } catch (e) {
+    fail(e);
+  } finally {
+    busy = false;
+    setControls();
+  }
+});
 function setControls() {
+  $("analog-start").disabled = running || busy || analogRunning;
+  $("analog-stop").disabled = busy || !analogRunning;
+  $("analog-mode").disabled = busy || analogRunning;
   $("route-open").disabled = busy || !presetCatalog.length;
   routePicker.setBlocked(running || busy);
   $("settings").disabled = running || busy;
@@ -393,7 +519,7 @@ function setControls() {
   $("preset-reload").disabled = !native || running || busy || !presetFile;
   $("preset-builtin").disabled = !native || running || busy || !presetFile;
   $("all").disabled = running || busy || !channels.length;
-  $("start").disabled = !native || running || busy || !channels.length;
+  $("start").disabled = !native || running || busy || analogRunning || !channels.length;
   $("stop").disabled = !running || busy;
   $("selected-format").disabled = running || busy || !channels.length;
   $("preferences-retry").disabled = busy || (preferencesLoadFailed && running);
@@ -1497,6 +1623,7 @@ try {
       );
   if (native) android = (await invoke("platform")) === "android";
   if (native) nativeAudio = (await invoke("native_audio")) === true;
+  $("analog-panel").hidden = !nativeAudio;
   if (android) configureAndroid();
   await restorePreferences(true);
   busy = false;

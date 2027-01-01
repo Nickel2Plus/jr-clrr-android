@@ -64,6 +64,27 @@
         </div>
         <p id="recording-error" class="error" hidden></p>
       </div>
+      <section id="analog-panel" class="pane analog-panel" aria-labelledby="analog-title" hidden>
+        <div class="pane-head">
+          <h2 id="analog-title">アナログ受信（試験）</h2>
+        </div>
+        <div class="analog-controls">
+          <label for="analog-mode"
+            >受信モード
+            <select id="analog-mode">
+              <option value="tc">TC列警</option>
+              <option value="c">Cタイプ</option>
+              <option value="yard">構内・入換</option>
+            </select></label
+          ><button id="analog-start" class="primary" type="button">
+            <span aria-hidden="true">▶</span> アナログ受信を開始</button
+          ><button id="analog-stop" type="button" disabled>
+            <span aria-hidden="true">■</span> 停止
+          </button>
+        </div>
+        <p id="analog-status" class="analog-status" role="status">停止中</p>
+        <ol id="analog-waves" class="analog-waves" aria-label="波ごとの状態（タップで固定）"></ol>
+      </section>
       <main id="workspace" class="workspace">
         <section id="channels-panel" class="pane channels" aria-labelledby="channels-title">
           <div class="pane-head">

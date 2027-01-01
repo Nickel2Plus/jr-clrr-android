@@ -1476,3 +1476,49 @@ body:has(#route-dialog[open]) { overflow: hidden; }
   .route-heading { flex-wrap: wrap; }
   .route-actions > div > button { width: 100%; }
 }
+
+/* Analog reception (Android test panel) */
+.analog-panel {
+  margin: 0 16px 12px;
+  padding: 12px 16px;
+}
+.analog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+.analog-status {
+  margin: 10px 0 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.analog-status[data-kind="approach"] {
+  color: var(--danger);
+}
+.analog-status[data-kind="beep"] {
+  color: var(--success);
+}
+.analog-waves {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.analog-waves button {
+  width: 100%;
+  text-align: start;
+}
+.analog-waves button[data-active="true"] {
+  border-color: var(--accent);
+}
+.analog-waves button[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+}
+.analog-waves .level {
+  display: block;
+  font-size: 0.8rem;
+  opacity: 0.8;
+}

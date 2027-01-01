@@ -1,10 +1,12 @@
 //! Android: monitor the session from Rust instead of from the WebView.
 //!
-//! A background thread takes the session snapshot every 40 ms, plays the
-//! selected channel through AAudio and keeps the latest overview for the UI.
+//! A background thread takes the session snapshot every 40 ms (digital or
+//! analog, whichever runs), plays the selected channel through AAudio and
+//! keeps the latest overview for the UI.
 //! The WebView only reads that overview, so reception, automatic call
 //! selection, playback and recording all continue while it is paused.
 use crate::speaker::SpeakerBuffer;
+use analog::session::{Overview as AnalogOverview, Session as AnalogSession};
 use receiver_core::session::{Overview, Session};
 use std::{
     sync::{
@@ -30,6 +32,7 @@ struct Settings {
 pub struct NativeAudio {
     settings: Arc<Mutex<Settings>>,
     latest: Arc<Mutex<Option<Overview>>>,
+    latest_analog: Arc<Mutex<Option<AnalogOverview>>>,
     buffer: Arc<Mutex<SpeakerBuffer>>,
     service: Arc<AtomicBool>,
 }
@@ -52,6 +55,11 @@ impl NativeAudio {
         self.latest.lock().unwrap().clone()
     }
 
+    /// Latest analog overview, or `None` before the first tick.
+    pub fn latest_analog(&self) -> Option<AnalogOverview> {
+        self.latest_analog.lock().unwrap().clone()
+    }
+
     pub fn playing(&self) -> bool {
         self.buffer.lock().unwrap().playing()
     }
@@ -60,6 +68,7 @@ impl NativeAudio {
     /// the state of a session that is just starting.
     pub fn clear(&self) {
         *self.latest.lock().unwrap() = None;
+        *self.latest_analog.lock().unwrap() = None;
         self.buffer.lock().unwrap().reset();
     }
 
@@ -73,11 +82,12 @@ impl NativeAudio {
         &self,
         app: tauri::AppHandle<R>,
         receiver: Arc<Mutex<Option<Session>>>,
+        analog: Arc<Mutex<Option<AnalogSession>>>,
     ) {
         let this = self.clone();
         thread::Builder::new()
             .name("speaker".into())
-            .spawn(move || this.run(app, receiver))
+            .spawn(move || this.run(app, receiver, analog))
             .expect("Unable to start the audio thread");
     }
 
@@ -85,6 +95,7 @@ impl NativeAudio {
         self,
         app: tauri::AppHandle<R>,
         receiver: Arc<Mutex<Option<Session>>>,
+        analog: Arc<Mutex<Option<AnalogSession>>>,
     ) {
         #[cfg(target_os = "android")]
         let mut output: Option<crate::aaudio::Output> = None;
@@ -95,25 +106,35 @@ impl NativeAudio {
                 let s = self.settings.lock().unwrap();
                 (s.selected.clone(), s.automatic, s.listen)
             };
-            // Decide under the receiver lock, so that a session started
-            // between the snapshot and this check cannot lose its service.
-            let (snapshot, end_service) = match receiver.lock() {
-                Ok(guard) => {
-                    let snapshot = guard
-                        .as_ref()
-                        .map(|s| s.snapshot_with_monitor(selected.as_deref(), automatic));
-                    let running = snapshot.as_ref().is_some_and(|(o, _)| o.running);
-                    (
-                        snapshot,
-                        !running && self.service.swap(false, Ordering::AcqRel),
-                    )
-                }
-                Err(_) => (None, false),
-            };
+            // Decide under the receiver locks (always digital, then analog),
+            // so that a session started between the snapshot and this check
+            // cannot lose its service.
+            let (snapshot, analog_snapshot, running, end_service) =
+                match (receiver.lock(), analog.lock()) {
+                    (Ok(digital), Ok(analog)) => {
+                        let snapshot = digital
+                            .as_ref()
+                            .map(|s| s.snapshot_with_monitor(selected.as_deref(), automatic));
+                        let analog_snapshot = analog.as_ref().map(AnalogSession::snapshot);
+                        let running = snapshot.as_ref().is_some_and(|(o, _)| o.running)
+                            || analog_snapshot.as_ref().is_some_and(|(o, _)| o.running);
+                        let end = !running && self.service.swap(false, Ordering::AcqRel);
+                        (snapshot, analog_snapshot, running, end)
+                    }
+                    _ => (None, None, false, false),
+                };
             {
                 let mut buffer = self.buffer.lock().unwrap();
-                match &snapshot {
-                    Some((overview, audio)) if listen && overview.state == "receiving" => {
+                match (&analog_snapshot, &snapshot) {
+                    // Only one session runs at a time: the running one plays.
+                    (Some((overview, audio)), _) if overview.running => {
+                        if listen && overview.state == "receiving" {
+                            buffer.push_samples(audio);
+                        } else {
+                            buffer.reset();
+                        }
+                    }
+                    (_, Some((overview, audio))) if listen && overview.state == "receiving" => {
                         match &overview.selected_channel {
                             Some(channel) => buffer.push_frames(audio, channel),
                             None => buffer.reset(),
@@ -123,16 +144,11 @@ impl NativeAudio {
                 }
             }
             *self.latest.lock().unwrap() = snapshot.map(|(overview, _)| overview);
+            *self.latest_analog.lock().unwrap() = analog_snapshot.map(|(overview, _)| overview);
 
             // Hold the audio device only while something can be heard.
             #[cfg(target_os = "android")]
             {
-                let running = self
-                    .latest
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|o| o.running);
                 let wanted = running && listen;
                 if output.as_ref().is_some_and(|o| o.broken()) {
                     output = None;
@@ -151,7 +167,7 @@ impl NativeAudio {
                 }
             }
             #[cfg(not(target_os = "android"))]
-            let _ = (&mut retry, REOPEN_DELAY);
+            let _ = (&mut retry, REOPEN_DELAY, running);
 
             // The service is started by the start command (Android allows
             // that only from the foreground); end it once reception ends.

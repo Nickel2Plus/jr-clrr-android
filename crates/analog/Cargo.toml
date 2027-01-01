@@ -1,0 +1,11 @@
+[package]
+name = "analog"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Analog FM train radio (TC alarm, C type, yard) for the Android build"
+
+[dependencies]
+rustfft = "6"
+serde.workspace = true

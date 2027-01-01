@@ -85,6 +85,7 @@ async function setup(
     presetFiles = { path: null, catalogs: {} },
     platform = null,
     nativeAudio = false,
+    analogSnapshots = [],
   } = {},
 ) {
   const dom = new JSDOM(html, {
@@ -158,9 +159,11 @@ async function setup(
         set: () => true,
       },
     );
+  const delayed = [];
   w.setTimeout = (callback, delay) => {
     timers.push(callback);
     pollDelays.push(delay);
+    delayed.push({ callback, delay });
     return timers.length;
   };
   w.__TAURI__ = native
@@ -238,6 +241,8 @@ async function setup(
             if (command === "devices") return structuredClone(devices);
             if (command === "platform") return platform;
             if (command === "native_audio") return nativeAudio;
+            if (command === "analog_snapshot")
+              return structuredClone(analogSnapshots.length > 1 ? analogSnapshots.shift() : analogSnapshots[0] ?? null);
             return null;
           },
         },
@@ -313,6 +318,15 @@ async function setup(
     change: async (id, value) => {
       $(id).value = value;
       $(id).dispatchEvent(new w.Event("change", { bubbles: true }));
+      await tick();
+    },
+    // Run the oldest pending timer with this delay.
+    runTimer: async (delay) => {
+      const at = delayed.findIndex((d) => d.delay === delay && timers.includes(d.callback));
+      assert.ok(at >= 0, `no timer of ${delay} ms`);
+      const [{ callback }] = delayed.splice(at, 1);
+      timers.splice(timers.indexOf(callback), 1);
+      await callback();
       await tick();
     },
     poll: async () => {
@@ -1873,4 +1887,89 @@ test("native audio: the WebView never plays and sends listening and volume to Ru
     { listen: false, volume: 40 },
   );
   assert.equal(ui.audioSources.length, 0);
+});
+
+const tcOverview = (status, state = "receiving") => ({
+  state,
+  running: state === "receiving" || state === "connecting",
+  error: null,
+  title: "TC列警",
+  waves: [["", 399800000]],
+  status: { mode: "tc", selected: null, active: [], hold: null, levels: [0], ago: null, lost: false, ...status },
+  skipped: 0,
+});
+
+test("analog panel is hidden without native audio", async (t) => {
+  const ui = await setup(t);
+  assert.equal(ui.$("analog-panel").hidden, true);
+});
+
+test("analog TC: starts with the connection settings and shows the three states", async (t) => {
+  const analogSnapshots = [
+    tcOverview({ ago: 2 }),
+    tcOverview({ active: [0], selected: 0, ago: 0 }),
+    tcOverview({ lost: true, ago: 9 }),
+  ];
+  const ui = await setup(t, { platform: "android", nativeAudio: true, analogSnapshots });
+  assert.equal(ui.$("analog-panel").hidden, false);
+  ui.input("ppm", "-2");
+  await ui.click("analog-start");
+  const start = ui.calls.find((c) => c.command === "analog_start");
+  assert.deepEqual({ ...start.args.config }, {
+    mode: "tc",
+    host: "127.0.0.1",
+    port: 1234,
+    ppm: -2,
+    gain_db: null,
+  });
+  assert.equal(ui.$("start").disabled, true, "digital start waits for the analog session");
+  assert.equal(ui.$("analog-start").disabled, true);
+  await ui.runTimer(250);
+  assert.equal(ui.$("analog-status").textContent, "動作確認音（2秒前）");
+  await ui.runTimer(250);
+  assert.equal(ui.$("analog-status").textContent, "接近放送");
+  assert.equal(ui.$("analog-status").dataset.kind, "approach");
+  await ui.runTimer(250);
+  assert.equal(ui.$("analog-status").textContent, "信号なし");
+  await ui.click("analog-stop");
+  assert.ok(ui.calls.some((c) => c.command === "analog_stop"));
+  assert.equal(ui.$("analog-start").disabled, false);
+});
+
+test("analog yard: channels list calls and a tap fixes one channel", async (t) => {
+  const waves = Array.from({ length: 12 }, (_, i) => [`CH${i + 1}`, 365175000 + 12500 * i]);
+  const overview = {
+    state: "receiving",
+    running: true,
+    error: null,
+    title: "構内入換",
+    waves,
+    status: { mode: "yard", selected: 11, active: [11, 1], hold: null, levels: Array(12).fill(3), ago: null, lost: false },
+    skipped: 0,
+  };
+  const ui = await setup(t, { platform: "android", nativeAudio: true, analogSnapshots: [overview] });
+  await ui.change("analog-mode", "yard");
+  await ui.click("analog-start");
+  await ui.runTimer(250);
+  assert.equal(ui.$("analog-status").textContent, "通話中：CH12（ほかに CH2）");
+  const buttons = ui.$("analog-waves").querySelectorAll("button");
+  assert.equal(buttons.length, 12);
+  assert.match(buttons[11].textContent, /再生中/);
+  buttons[2].click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual({ ...ui.calls.filter((c) => c.command === "analog_hold").at(-1).args }, { channel: 2 });
+  assert.equal(buttons[2].getAttribute("aria-pressed"), "true");
+  buttons[2].click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual({ ...ui.calls.filter((c) => c.command === "analog_hold").at(-1).args }, { channel: null });
+});
+
+test("analog: a failed connection stops polling and shows the reason", async (t) => {
+  const failed = { ...tcOverview({}, "failed"), error: "受信機（127.0.0.1:1234）につながりません" };
+  const ui = await setup(t, { platform: "android", nativeAudio: true, analogSnapshots: [failed] });
+  await ui.click("analog-start");
+  await ui.runTimer(250);
+  assert.equal(ui.$("error").hidden, false);
+  assert.match(ui.$("error").textContent, /つながりません/);
+  assert.equal(ui.$("analog-start").disabled, false);
 });
