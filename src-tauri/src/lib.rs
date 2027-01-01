@@ -243,6 +243,18 @@ async fn analog_stop(
     .await
     .map_err(|e| e.to_string())?
 }
+/// Analog modes with their channels, for the mode menu and channel list.
+#[tauri::command]
+fn analog_modes() -> Vec<analog::Mode> {
+    analog::Mode::all()
+}
+/// Start SDR Driver's rtl_tcp server (Android) and wait until it is ready.
+#[tauri::command]
+async fn open_driver(arguments: String, app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.receiver_service().open_driver(&arguments))
+        .await
+        .map_err(|e| e.to_string())?
+}
 /// Fix playback to one channel (index into the mode's waves), or follow calls.
 #[tauri::command]
 fn analog_hold(
@@ -321,7 +333,6 @@ pub fn run() {
         .manage(NativeAudio::default())
         .manage(PreferencesStore::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_receiver_service::init())
         .invoke_handler(tauri::generate_handler![
             devices,
@@ -337,6 +348,8 @@ pub fn run() {
             stop_recording,
             native_audio,
             set_audio,
+            analog_modes,
+            open_driver,
             analog_start,
             analog_stop,
             analog_hold,

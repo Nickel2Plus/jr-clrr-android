@@ -86,6 +86,24 @@ async function setup(
     platform = null,
     nativeAudio = false,
     analogSnapshots = [],
+    analogModes = [
+      { key: "tc", title: "TC列警", center: 399750000, rate: 240000, waves: [["", 399800000]] },
+      {
+        key: "c",
+        title: "Cタイプ",
+        center: 414812500,
+        rate: 1024000,
+        waves: [["下り", 415200000], ["上り", 414550000], ["入換", 414425000]],
+      },
+      {
+        key: "yard",
+        title: "構内入換",
+        center: 365243750,
+        rate: 240000,
+        waves: Array.from({ length: 12 }, (_, i) => [`CH${i + 1}`, 365175000 + 12500 * i]),
+      },
+    ],
+    driverError = null,
   } = {},
 ) {
   const dom = new JSDOM(html, {
@@ -241,6 +259,8 @@ async function setup(
             if (command === "devices") return structuredClone(devices);
             if (command === "platform") return platform;
             if (command === "native_audio") return nativeAudio;
+            if (command === "analog_modes") return structuredClone(analogModes);
+            if (command === "open_driver" && driverError) throw driverError;
             if (command === "analog_snapshot")
               return structuredClone(analogSnapshots.length > 1 ? analogSnapshots.shift() : analogSnapshots[0] ?? null);
             return null;
@@ -1860,13 +1880,32 @@ test("android keeps only loopback RTL-TCP and launches the rtl_tcp driver", asyn
     false,
   );
   ui.input("ppm", "-2");
-  await ui.click("driver-start");
-  const open = ui.calls.find((c) => c.command === "plugin:opener|open_url");
-  assert.equal(
-    open.args.url,
-    "iqsrc://-a 127.0.0.1 -p 1234 -f 352603125 -s 240000 -P -2",
-  );
+  await ui.click("start");
+  const commands = ui.calls.map((c) => c.command);
+  const open = ui.calls.find((c) => c.command === "open_driver");
+  assert.equal(open.args.arguments, "-a 127.0.0.1 -p 1234 -f 352603125 -s 240000 -P -2");
+  assert.ok(commands.indexOf("open_driver") < commands.indexOf("start"), "the driver is ready first");
   assert.equal(ui.$("error").hidden, true);
+});
+
+test("android: a driver that cannot start stops the start with its reason", async (t) => {
+  const ui = await setup(t, {
+    platform: "android",
+    configureConnection: false,
+    driverError: "RTL-SDR が見つかりません。USB で接続されているか確認してください。",
+  });
+  await ui.click("start");
+  assert.equal(ui.calls.some((c) => c.command === "start"), false);
+  assert.match(ui.$("error").textContent, /RTL-SDR が見つかりません/);
+  assert.equal(ui.$("start").disabled, false);
+});
+
+test("android: another host is used directly, without the driver", async (t) => {
+  const ui = await setup(t, { platform: "android", configureConnection: false });
+  ui.input("host", "192.168.1.20");
+  await ui.click("start");
+  assert.equal(ui.calls.some((c) => c.command === "open_driver"), false);
+  assert.ok(ui.calls.some((c) => c.command === "start"));
 });
 
 test("native audio: the WebView never plays and sends listening and volume to Rust", async (t) => {
@@ -1922,6 +1961,10 @@ test("analog TC: starts with the connection settings and shows the three states"
     ppm: -2,
     gain_db: null,
   });
+  assert.equal(
+    ui.calls.find((c) => c.command === "open_driver").args.arguments,
+    "-a 127.0.0.1 -p 1234 -f 399750000 -s 240000 -P -2",
+  );
   assert.equal(ui.$("start").disabled, true, "digital start waits for the analog session");
   assert.equal(ui.$("analog-start").disabled, true);
   await ui.runTimer(250);
@@ -1972,4 +2015,23 @@ test("analog: a failed connection stops polling and shows the reason", async (t)
   assert.equal(ui.$("error").hidden, false);
   assert.match(ui.$("error").textContent, /つながりません/);
   assert.equal(ui.$("analog-start").disabled, false);
+});
+
+test("analog: switching the mode shows its channels at once, and a fixed channel applies at start", async (t) => {
+  const ui = await setup(t, { platform: "android", nativeAudio: true });
+  assert.deepEqual([...ui.$("analog-mode").options].map((o) => o.textContent), ["TC列警", "Cタイプ", "構内入換"]);
+  assert.equal(ui.$("analog-waves").children.length, 0, "the TC alarm has no channel list");
+  await ui.change("analog-mode", "c");
+  const c = [...ui.$("analog-waves").querySelectorAll("button")].map((b) => b.textContent);
+  assert.deepEqual(c, ["下り 415.20000", "上り 414.55000", "入換 414.42500"]);
+  await ui.change("analog-mode", "yard");
+  assert.equal(ui.$("analog-waves").children.length, 12);
+  await ui.change("analog-mode", "tc");
+  assert.equal(ui.$("analog-waves").children.length, 0, "no list left over from the yard mode");
+  await ui.change("analog-mode", "c");
+  ui.$("analog-waves").querySelectorAll("button")[2].click();
+  assert.equal(ui.calls.some((c) => c.command === "analog_hold"), false, "nothing to fix before starting");
+  assert.match(ui.$("analog-waves").querySelectorAll("button")[2].textContent, /固定/);
+  await ui.click("analog-start");
+  assert.deepEqual({ ...ui.calls.filter((c) => c.command === "analog_hold").at(-1).args }, { channel: 2 });
 });

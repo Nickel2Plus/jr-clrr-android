@@ -8,7 +8,7 @@ pub mod engine;
 pub mod session;
 
 /// One receiving mode: where to tune and which channels to listen to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Mode {
     pub key: &'static str,
     pub title: &'static str,
@@ -26,6 +26,14 @@ pub struct Mode {
 }
 
 impl Mode {
+    /// Every mode, in menu order.
+    pub fn all() -> Vec<Self> {
+        ["tc", "c", "yard"]
+            .iter()
+            .filter_map(|k| Self::get(k))
+            .collect()
+    }
+
     pub fn get(key: &str) -> Option<Self> {
         let waves =
             |list: &[(&str, u32)]| list.iter().map(|(n, f)| ((*n).to_owned(), *f)).collect();

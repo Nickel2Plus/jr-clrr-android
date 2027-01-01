@@ -23,6 +23,10 @@ let analogRunning = false;
 let analogTimer = null;
 let analogHold = null;
 let analogWaves = [];
+// Live status of the running session (null while stopped).
+let analogLive = null;
+// Modes from the receiver: key, title, center, rate and waves.
+let analogModes = [];
 let channels = [],
   enabled = new Set(),
   selected = "",
@@ -366,30 +370,22 @@ function applyAndroidInput() {
   if (!$("host").value.trim()) $("host").value = ANDROID_DRIVER.host;
   if (!$("port").value.trim()) $("port").value = ANDROID_DRIVER.port;
 }
-$("driver-start").addEventListener("click", async () => {
+// SDR Driver serves one connection per start and closes when it ends, so on
+// Android every reception from the loopback address starts it first and
+// waits until its rtl_tcp server is ready. Other hosts are used directly.
+async function openDriver(tuning = {}) {
+  const host = $("host").value.trim();
+  if (!android || (host !== "127.0.0.1" && host !== "::1")) return;
   const port = Number.parseInt($("port").value, 10) || Number(ANDROID_DRIVER.port);
-  const center = Math.round(Number($("center").value) * 1e6);
-  const rate = Math.round(Number($("rate").value));
   const ppm = Number.parseInt($("ppm").value, 10);
   // rtl_tcp arguments; the receiver sends the same tuning again on connect.
-  const args = [`-a ${ANDROID_DRIVER.host}`, `-p ${port}`];
-  if (center > 0) args.push(`-f ${center}`);
-  if (rate > 0) args.push(`-s ${rate}`);
+  const args = [`-a ${host}`, `-p ${port}`];
+  if (tuning.center > 0) args.push(`-f ${tuning.center}`);
+  if (tuning.rate > 0) args.push(`-s ${tuning.rate}`);
   if (Number.isInteger(ppm)) args.push(`-P ${ppm}`);
-  $("host").value = ANDROID_DRIVER.host;
-  $("port").value = String(port);
-  updateSource();
-  void persistPreferences();
-  try {
-    await invoke("plugin:opener|open_url", { url: `iqsrc://${args.join(" ")}` });
-    announce("SDR Driver を起動しました。USB の使用を許可してから「受信を開始」を押してください。");
-  } catch (error) {
-    fail(
-      error,
-      "SDR Driver（marto.rtl_tcp_andro）がインストールされているか確認してください。",
-    );
-  }
-});
+  announce("SDR Driver を準備しています。");
+  await invoke("open_driver", { arguments: args.join(" ") });
+}
 function analogStatus(o) {
   const s = o.status;
   if (o.state === "connecting") return ["", "受信機に接続中…"];
@@ -409,12 +405,10 @@ function analogStatus(o) {
   if (s.hold !== null) return ["", `${name(s.hold)} に固定（通話なし）`];
   return ["", s.active.length ? `通話中：${s.active.map(name).join("・")}` : "通話なし"];
 }
-function renderAnalog(o) {
-  const [kind, text] = analogStatus(o);
-  $("analog-status").textContent = text;
-  $("analog-status").dataset.kind = kind;
+// Channel list of the chosen mode. Before reception (status null) it shows
+// only names and frequencies; a tap fixes a channel either way.
+function renderWaves(waves, status) {
   const list = $("analog-waves");
-  const waves = o.status.mode === "tc" ? [] : o.waves;
   if (analogWaves.length !== waves.length || waves.some((w, i) => analogWaves[i]?.[1] !== w[1])) {
     analogWaves = waves;
     list.replaceChildren(
@@ -425,8 +419,8 @@ function renderAnalog(o) {
         button.dataset.index = String(i);
         button.addEventListener("click", () => {
           analogHold = analogHold === i ? null : i;
-          invoke("analog_hold", { channel: analogHold }).catch(fail);
-          renderAnalog(o);
+          if (analogRunning) invoke("analog_hold", { channel: analogHold }).catch(fail);
+          renderWaves(analogWaves, analogLive);
         });
         const label = document.createElement("span");
         label.textContent = `${name} ${(hz / 1e6).toFixed(5)}`;
@@ -440,14 +434,37 @@ function renderAnalog(o) {
   }
   for (const button of list.querySelectorAll("button")) {
     const i = Number(button.dataset.index);
-    const active = o.status.active.includes(i);
+    const active = status?.active.includes(i) ?? false;
     button.dataset.active = String(active);
     button.setAttribute("aria-pressed", String(analogHold === i));
-    const db = o.status.levels[i] ?? 0;
-    button.querySelector(".level").textContent =
-      `${i === o.status.selected ? "再生中 · " : active ? "通話中 · " : ""}${db.toFixed(0)} dB`;
+    const db = status?.levels[i];
+    button.querySelector(".level").textContent = status
+      ? `${i === status.selected ? "再生中 · " : active ? "通話中 · " : ""}${(db ?? 0).toFixed(0)} dB`
+      : analogHold === i
+        ? "固定"
+        : "";
   }
 }
+// The TC alarm has a single channel: no list.
+function modeWaves(key) {
+  const mode = analogModes.find((m) => m.key === key);
+  return !mode || key === "tc" ? [] : mode.waves;
+}
+function renderAnalog(o) {
+  const [kind, text] = analogStatus(o);
+  $("analog-status").textContent = text;
+  $("analog-status").dataset.kind = kind;
+  analogLive = o.running ? o.status : null;
+  renderWaves(o.status.mode === "tc" ? [] : o.waves, analogLive);
+}
+function showAnalogMode() {
+  analogLive = null;
+  renderWaves(modeWaves($("analog-mode").value), null);
+}
+$("analog-mode").addEventListener("change", () => {
+  analogHold = null;
+  showAnalogMode();
+});
 async function pollAnalog() {
   analogTimer = null;
   try {
@@ -457,6 +474,7 @@ async function pollAnalog() {
       if (o.state === "failed" && o.error) fail(o.error);
       if (!o.running && analogRunning) {
         analogRunning = false;
+        showAnalogMode();
         setControls();
         return;
       }
@@ -480,10 +498,12 @@ $("analog-start").addEventListener("click", async () => {
   try {
     $("error").hidden = true;
     await prepareAudio().catch((e) => fail(e, "復調は継続します。"));
+    const mode = analogModes.find((m) => m.key === config.mode);
+    await openDriver({ center: mode?.center, rate: mode?.rate });
     await invoke("analog_start", { config });
+    // A channel fixed before starting applies from the first step.
+    if (analogHold !== null) await invoke("analog_hold", { channel: analogHold });
     analogRunning = true;
-    analogHold = null;
-    analogWaves = [];
     if (!analogTimer) analogTimer = setTimeout(pollAnalog, 250);
   } catch (e) {
     fail(e);
@@ -500,6 +520,7 @@ $("analog-stop").addEventListener("click", async () => {
     analogRunning = false;
     $("analog-status").textContent = "停止中";
     $("analog-status").dataset.kind = "";
+    showAnalogMode();
   } catch (e) {
     fail(e);
   } finally {
@@ -1385,6 +1406,12 @@ $("start").addEventListener("click", async () => {
       );
     });
     await flushPreferences();
+    if (input.kind === "rtl_tcp") {
+      await openDriver({
+        center: Math.round(Number($("center").value) * 1e6),
+        rate: Math.round(Number($("rate").value)),
+      });
+    }
     await invoke("start", {
       config: { input, channels: activeChannels },
     });
@@ -1624,6 +1651,15 @@ try {
   if (native) android = (await invoke("platform")) === "android";
   if (native) nativeAudio = (await invoke("native_audio")) === true;
   $("analog-panel").hidden = !nativeAudio;
+  if (nativeAudio) {
+    analogModes = (await invoke("analog_modes")) ?? [];
+    if (analogModes.length) {
+      $("analog-mode").replaceChildren(
+        ...analogModes.map((m) => new Option(m.title, m.key)),
+      );
+    }
+    showAnalogMode();
+  }
   if (android) configureAndroid();
   await restorePreferences(true);
   busy = false;
