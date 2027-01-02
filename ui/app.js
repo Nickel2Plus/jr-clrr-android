@@ -373,6 +373,8 @@ function applyAndroidInput() {
 // SDR Driver serves one connection per start and closes when it ends, so on
 // Android every reception from the loopback address starts it first and
 // waits until its rtl_tcp server is ready. Other hosts are used directly.
+const DRIVER_FAILED = "SDR Driver を開始できませんでした。";
+const DRIVER_RETRY_MS = 1500;
 async function openDriver(tuning = {}) {
   const host = $("host").value.trim();
   if (!android || (host !== "127.0.0.1" && host !== "::1")) return;
@@ -384,7 +386,15 @@ async function openDriver(tuning = {}) {
   if (tuning.rate > 0) args.push(`-s ${tuning.rate}`);
   if (Number.isInteger(ppm)) args.push(`-P ${ppm}`);
   announce("SDR Driver を準備しています。");
-  await invoke("open_driver", { arguments: args.join(" ") });
+  try {
+    await invoke("open_driver", { arguments: args.join(" ") });
+  } catch (e) {
+    // Without a reason it is usually the previous session still closing:
+    // try once more. A reason (no device, no permission) is shown at once.
+    if (String(e) !== DRIVER_FAILED) throw e;
+    await new Promise((resolve) => setTimeout(resolve, DRIVER_RETRY_MS));
+    await invoke("open_driver", { arguments: args.join(" ") });
+  }
 }
 function analogStatus(o) {
   const s = o.status;
@@ -454,6 +464,9 @@ function renderAnalog(o) {
   const [kind, text] = analogStatus(o);
   $("analog-status").textContent = text;
   $("analog-status").dataset.kind = kind;
+  const gain = o.running && o.gain_step ? `ゲイン自動（${o.gain_step[0]}/${o.gain_step[1]}段）` : "";
+  const skipped = o.skipped > 0 ? `処理落ち ${o.skipped.toFixed(1)} 秒` : "";
+  $("analog-detail").textContent = [gain, skipped].filter(Boolean).join(" · ");
   analogLive = o.running ? o.status : null;
   renderWaves(o.status.mode === "tc" ? [] : o.waves, analogLive);
 }
@@ -520,6 +533,7 @@ $("analog-stop").addEventListener("click", async () => {
     analogRunning = false;
     $("analog-status").textContent = "停止中";
     $("analog-status").dataset.kind = "";
+    $("analog-detail").textContent = "";
     showAnalogMode();
   } catch (e) {
     fail(e);

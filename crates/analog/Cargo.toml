@@ -7,5 +7,6 @@ publish.workspace = true
 description = "Analog FM train radio (TC alarm, C type, yard) for the Android build"
 
 [dependencies]
+receiver-core = { path = "../receiver-core", default-features = false }
 rustfft = "6"
 serde.workspace = true

@@ -5,6 +5,7 @@ use crate::{
     engine::{Receiver, State, STEP},
     Mode,
 };
+use receiver_core::rtl_tcp::AutoGain;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
@@ -30,7 +31,8 @@ pub struct Config {
     pub port: u16,
     #[serde(default)]
     pub ppm: i32,
-    /// Manual tuner gain in dB; `None` leaves it to the tuner.
+    /// Manual tuner gain in dB; `None` steps down from the highest gain
+    /// while the ADC clips (the tuner's own AGC overloads it).
     #[serde(default)]
     pub gain_db: Option<f64>,
 }
@@ -71,6 +73,8 @@ pub struct Overview {
     pub status: State,
     /// Seconds of input skipped because processing fell behind.
     pub skipped: f64,
+    /// Automatic gain: (step, number of steps) in the tuner's gain table.
+    pub gain_step: Option<(u32, u32)>,
 }
 
 struct Shared {
@@ -80,6 +84,7 @@ struct Shared {
     audio: Vec<f32>,
     skipped: usize,
     hold: usize,
+    gain_step: Option<(u32, u32)>,
 }
 
 pub struct Session {
@@ -108,6 +113,7 @@ impl Session {
             audio: Vec::new(),
             skipped: 0,
             hold: 0,
+            gain_step: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (blocks, incoming) = mpsc::sync_channel::<Vec<u8>>(MAX_BACKLOG);
@@ -171,6 +177,7 @@ impl Session {
             waves: self.mode.waves.clone(),
             status: s.status.clone(),
             skipped: s.skipped as f64 / 10.0,
+            gain_step: s.gain_step,
         };
         (overview, audio)
     }
@@ -217,22 +224,42 @@ fn read(
     command(&mut stream, 0x02, mode.rate).map_err(io)?;
     command(&mut stream, 0x01, mode.center).map_err(io)?;
     command(&mut stream, 0x05, config.ppm as u32).map_err(io)?;
-    match config.gain_db {
-        Some(gain) => {
-            command(&mut stream, 0x03, 1).map_err(io)?;
-            command(&mut stream, 0x04, (gain * 10.0).round() as i32 as u32).map_err(io)?;
-        }
-        None => command(&mut stream, 0x03, 0).map_err(io)?,
-    }
     let mut header = [0u8; 12];
     fill(&mut stream, &mut header, stop)?;
     if &header[..4] != b"RTL0" {
         return Err("rtl_tcp サーバーではありません".into());
     }
-    shared.lock().unwrap().state = "receiving";
+    let gain_count = u32::from_be_bytes(header[8..12].try_into().unwrap());
+    // Manual gain: fixed. Empty: the digital receiver's automatic gain,
+    // stepping down from the top of the tuner's table while the ADC clips.
+    let mut auto = None;
+    match config.gain_db {
+        Some(gain) => {
+            command(&mut stream, 0x03, 1).map_err(io)?;
+            command(&mut stream, 0x04, (gain * 10.0).round() as i32 as u32).map_err(io)?;
+        }
+        None => match AutoGain::new(gain_count, mode.rate) {
+            Some(gain) => {
+                command(&mut stream, 0x03, 1).map_err(io)?;
+                command(&mut stream, 0x0d, gain.index()).map_err(io)?;
+                auto = Some(gain);
+            }
+            // No gain table reported: leave it to the tuner.
+            None => command(&mut stream, 0x03, 0).map_err(io)?,
+        },
+    }
+    {
+        let mut s = shared.lock().unwrap();
+        s.state = "receiving";
+        s.gain_step = auto.as_ref().map(|g| (g.index() + 1, gain_count));
+    }
     loop {
         let mut raw = vec![0u8; mode.block_bytes()];
         fill(&mut stream, &mut raw, stop)?;
+        if let Some(index) = auto.as_mut().and_then(|g| g.observe(&raw)) {
+            command(&mut stream, 0x0d, index).map_err(io)?;
+            shared.lock().unwrap().gain_step = Some((index + 1, gain_count));
+        }
         match blocks.try_send(raw) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => shared.lock().unwrap().skipped += 1,
@@ -334,6 +361,7 @@ mod tests {
         }
         let (overview, _) = session.snapshot();
         assert_eq!(overview.state, "receiving");
+        assert_eq!(overview.gain_step, Some((29, 29)));
         assert!(
             overview.status.ago.is_some(),
             "the beeps count as a transmission"
@@ -349,7 +377,9 @@ mod tests {
             399_750_000
         );
         assert_eq!(commands[2], [0x05, 0, 0, 0, 3]);
-        assert_eq!(commands[3], [0x03, 0, 0, 0, 0]);
+        // Automatic gain: manual mode at the top of the 29-step table.
+        assert_eq!(commands[3], [0x03, 0, 0, 0, 1]);
+        assert_eq!(commands[4], [0x0d, 0, 0, 0, 28]);
     }
 
     #[test]
@@ -384,5 +414,99 @@ mod tests {
             gain_db: None,
         };
         assert!(Session::start(config).is_err());
+    }
+}
+
+#[cfg(test)]
+mod gain_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn clipping_input_steps_the_gain_down() {
+        let mode = Mode::get("tc").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.write_all(b"RTL0\0\0\0\x05\0\0\0\x1d").unwrap();
+            // 3 s of hard clipping.
+            let clipped: Vec<u8> = (0..mode.rate as usize * 3)
+                .flat_map(|n| if n % 2 == 0 { [255, 0] } else { [0, 255] })
+                .collect();
+            let _ = socket.write_all(&clipped);
+            socket
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let mut commands = Vec::new();
+            let mut c = [0u8; 5];
+            while socket.read_exact(&mut c).is_ok() {
+                commands.push(c);
+            }
+            commands
+        });
+        let mut session = Session::start(Config {
+            mode: "tc".into(),
+            host: "127.0.0.1".into(),
+            port,
+            ppm: 0,
+            gain_db: None,
+        })
+        .unwrap();
+        for _ in 0..80 {
+            thread::sleep(Duration::from_millis(50));
+            if session
+                .snapshot()
+                .0
+                .gain_step
+                .is_some_and(|(step, _)| step < 29)
+            {
+                break;
+            }
+        }
+        let step = session.snapshot().0.gain_step.unwrap().0;
+        session.stop();
+        let commands = server.join().unwrap();
+        assert!(step < 29, "the gain went down (now step {step})");
+        let lowered: Vec<u32> = commands
+            .iter()
+            .filter(|c| c[0] == 0x0d)
+            .map(|c| u32::from_be_bytes(c[1..].try_into().unwrap()))
+            .collect();
+        assert_eq!(lowered[0], 28);
+        assert!(lowered.windows(2).all(|w| w[1] < w[0]), "{lowered:?}");
+    }
+
+    #[test]
+    fn a_manual_gain_is_fixed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.write_all(b"RTL0\0\0\0\x05\0\0\0\x1d").unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut commands = Vec::new();
+            let mut c = [0u8; 5];
+            while socket.read_exact(&mut c).is_ok() {
+                commands.push(c);
+            }
+            commands
+        });
+        let mut session = Session::start(Config {
+            mode: "c".into(),
+            host: "127.0.0.1".into(),
+            port,
+            ppm: 0,
+            gain_db: Some(32.8),
+        })
+        .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(session.snapshot().0.gain_step, None);
+        session.stop();
+        let commands = server.join().unwrap();
+        assert_eq!(commands[3], [0x03, 0, 0, 0, 1]);
+        assert_eq!(commands[4], [0x04, 0, 0, 1, 72]); // 328 = 32.8 dB
     }
 }

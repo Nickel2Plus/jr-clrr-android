@@ -36,6 +36,7 @@ dependencies = [
 name = "analog"
 version = "1.8.0"
 dependencies = [
+ "receiver-core",
  "rustfft",
  "serde",
 ]

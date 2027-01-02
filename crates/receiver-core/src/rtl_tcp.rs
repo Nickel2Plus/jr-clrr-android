@@ -56,7 +56,8 @@ impl Config {
 // between clipping and not would cost frames on every step.
 // Light clipping must last this many 50 ms windows before the gain steps.
 const LIGHT_CLIPPING_WINDOWS: u32 = 10;
-struct AutoGain {
+/// Also used by the analog receiver (crates/analog), which clips the same way.
+pub struct AutoGain {
     index: u32,
     // Samples still to discard: a new gain reaches the stream only after the
     // server's USB buffer (256 KiB) and the network drain.
@@ -69,7 +70,7 @@ struct AutoGain {
     strikes: u32,
 }
 impl AutoGain {
-    fn new(gain_count: u32, sample_rate: u32) -> Option<Self> {
+    pub fn new(gain_count: u32, sample_rate: u32) -> Option<Self> {
         let index = gain_count.checked_sub(1)?;
         let settle = 131072 + u64::from(sample_rate) / 5;
         Some(Self {
@@ -82,9 +83,13 @@ impl AutoGain {
             strikes: 0,
         })
     }
+    /// Current index into the tuner's gain table.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
     /// Counts clipped components in `bytes` (interleaved CU8) and returns the
     /// next gain index once a full window clipped too often.
-    fn observe(&mut self, bytes: &[u8]) -> Option<u32> {
+    pub fn observe(&mut self, bytes: &[u8]) -> Option<u32> {
         let mut samples = (bytes.len() / 2) as u64;
         let mut start = 0;
         if self.holdoff > 0 {

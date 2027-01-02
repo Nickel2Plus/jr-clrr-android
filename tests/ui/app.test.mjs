@@ -260,7 +260,10 @@ async function setup(
             if (command === "platform") return platform;
             if (command === "native_audio") return nativeAudio;
             if (command === "analog_modes") return structuredClone(analogModes);
-            if (command === "open_driver" && driverError) throw driverError;
+            if (command === "open_driver" && driverError) {
+              const error = Array.isArray(driverError) ? driverError.shift() : driverError;
+              if (error) throw error;
+            }
             if (command === "analog_snapshot")
               return structuredClone(analogSnapshots.length > 1 ? analogSnapshots.shift() : analogSnapshots[0] ?? null);
             return null;
@@ -1936,6 +1939,7 @@ const tcOverview = (status, state = "receiving") => ({
   waves: [["", 399800000]],
   status: { mode: "tc", selected: null, active: [], hold: null, levels: [0], ago: null, lost: false, ...status },
   skipped: 0,
+  gain_step: [27, 29],
 });
 
 test("analog panel is hidden without native audio", async (t) => {
@@ -1969,6 +1973,7 @@ test("analog TC: starts with the connection settings and shows the three states"
   assert.equal(ui.$("analog-start").disabled, true);
   await ui.runTimer(250);
   assert.equal(ui.$("analog-status").textContent, "動作確認音（2秒前）");
+  assert.equal(ui.$("analog-detail").textContent, "ゲイン自動（27/29段）");
   await ui.runTimer(250);
   assert.equal(ui.$("analog-status").textContent, "接近放送");
   assert.equal(ui.$("analog-status").dataset.kind, "approach");
@@ -2034,4 +2039,19 @@ test("analog: switching the mode shows its channels at once, and a fixed channel
   assert.match(ui.$("analog-waves").querySelectorAll("button")[2].textContent, /固定/);
   await ui.click("analog-start");
   assert.deepEqual({ ...ui.calls.filter((c) => c.command === "analog_hold").at(-1).args }, { channel: 2 });
+});
+
+test("android: a driver failure without a reason is retried once", async (t) => {
+  const ui = await setup(t, {
+    platform: "android",
+    configureConnection: false,
+    driverError: ["SDR Driver を開始できませんでした。", null],
+  });
+  const clicking = ui.click("start");
+  await new Promise((r) => setTimeout(r, 0));
+  await ui.runTimer(1500);
+  await clicking;
+  assert.equal(ui.calls.filter((c) => c.command === "open_driver").length, 2);
+  assert.ok(ui.calls.some((c) => c.command === "start"));
+  assert.equal(ui.$("error").hidden, true);
 });

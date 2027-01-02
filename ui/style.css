@@ -1499,6 +1499,14 @@ body:has(#route-dialog[open]) { overflow: hidden; }
 .analog-status[data-kind="beep"] {
   color: var(--success);
 }
+.analog-detail {
+  margin: 2px 0 0;
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+.analog-detail:empty {
+  display: none;
+}
 .analog-waves {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
